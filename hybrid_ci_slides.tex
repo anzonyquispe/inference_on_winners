@@ -1,0 +1,665 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+
+% Theme and colors
+\usetheme{Madrid}
+\usecolortheme{whale}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+
+% Packages
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\usepackage{listings}
+\usepackage{xcolor}
+\pgfplotsset{compat=1.17}
+\usetikzlibrary{patterns,shapes,positioning,calc,arrows.meta}
+
+% Code listing style
+\lstset{
+    language=R,
+    basicstyle=\ttfamily\tiny,
+    keywordstyle=\color{blue}\bfseries,
+    commentstyle=\color{gray}\itshape,
+    stringstyle=\color{red},
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    stepnumber=1,
+    numbersep=5pt,
+    backgroundcolor=\color{gray!10},
+    frame=single,
+    breaklines=true,
+    breakatwhitespace=true,
+    showstringspaces=false,
+    tabsize=2
+}
+
+% Custom commands
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Var}{\text{Var}}
+\newcommand{\Pr}{\mathbb{P}}
+\newcommand{\calY}{\mathcal{Y}}
+\newcommand{\calL}{\mathcal{L}}
+\newcommand{\calU}{\mathcal{U}}
+
+% Title
+\title{\textbf{The Hybrid Confidence Interval}}
+\subtitle{Combining Projection and Conditional Inference\\[0.5em]
+\small{From Theory to R Implementation}}
+\author{Based on Andrews, Kitagawa \& McCloskey (2024)}
+\date{\today}
+\institute{Quarterly Journal of Economics}
+
+\begin{document}
+
+%==============================================================================
+\begin{frame}
+\titlepage
+\end{frame}
+
+%==============================================================================
+\begin{frame}{Outline}
+\tableofcontents
+\end{frame}
+
+%==============================================================================
+\section{The Winner's Curse Problem}
+%==============================================================================
+
+\begin{frame}{The Setup: Choosing Among Multiple Options}
+\begin{columns}
+\begin{column}{0.5\textwidth}
+\textbf{Common scenario:}
+\begin{itemize}
+    \item $K$ treatment options (sites, drugs, policies)
+    \item Observe estimates $X(\theta)$ for each $\theta \in \{1,\ldots,K\}$
+    \item Select the \textbf{winner}: $\hat{\theta} = \arg\max_\theta X(\theta)$
+    \item Want to learn about $\mu_Y(\hat{\theta})$
+\end{itemize}
+
+\vspace{1em}
+\textbf{The problem:}\\
+The winner's estimate $X(\hat{\theta})$ is \textcolor{red}{biased upward}!
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{tikzpicture}[scale=0.75]
+    \begin{axis}[
+        ybar,
+        width=6.5cm,
+        height=4.5cm,
+        ylabel={Estimate},
+        symbolic x coords={A,B,C,D,E},
+        xtick=data,
+        xlabel={Options},
+        ymin=0,
+        ymax=2.2,
+        bar width=12pt,
+        nodes near coords,
+        every node near coord/.append style={font=\tiny},
+    ]
+    \addplot[fill=blue!30] coordinates {(A,1.2) (B,0.8) (D,1.1) (E,0.9)};
+    \addplot[fill=red!60] coordinates {(C,1.8)};
+    \legend{Others, Winner}
+    \end{axis}
+\end{tikzpicture}
+
+\vspace{0.3em}
+\small Option C ``wins'' $\rightarrow$ likely overestimated
+\end{column}
+\end{columns}
+\end{frame}
+
+%==============================================================================
+\begin{frame}{Why Does Selection Create Bias?}
+\begin{center}
+\textbf{Key Insight: We only see what we select!}
+\end{center}
+
+\begin{columns}
+\begin{column}{0.5\textwidth}
+\textbf{Before selection:}
+\begin{itemize}
+    \item Each $X(\theta) \sim N(\mu_X(\theta), \sigma^2)$
+    \item All estimates could be positive or negative
+    \item Symmetric around true means
+\end{itemize}
+
+\vspace{0.5em}
+\textbf{After selection:}
+\begin{itemize}
+    \item Winner satisfies $X(\hat{\theta}) \geq X(\theta)$ for all $\theta$
+    \item This \textcolor{red}{constrains} which values we observe
+    \item Creates upward bias in observed winner
+\end{itemize}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{tikzpicture}[scale=0.65]
+    % Draw normal curves
+    \begin{axis}[
+        width=7cm,
+        height=5.5cm,
+        domain=-3:5,
+        samples=100,
+        axis lines=middle,
+        xlabel={$X$},
+        ylabel={Density},
+        ymax=0.5,
+        xtick={0,1,2},
+        xticklabels={$\mu_1$,$\mu_2$,$\mu_3$},
+        legend pos=north east,
+        legend style={font=\tiny}
+    ]
+    \addplot[blue, thick] {exp(-(x)^2/2)/sqrt(2*pi)};
+    \addplot[red, thick] {exp(-(x-1)^2/2)/sqrt(2*pi)};
+    \addplot[green!50!black, thick] {exp(-(x-2)^2/2)/sqrt(2*pi)};
+    \legend{Option 1, Option 2, Option 3}
+    \end{axis}
+    \node[align=center] at (3.5,-0.8) {\tiny Winner = max of these\\[-0.2em]\tiny $\Rightarrow$ biased toward right tail};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\end{frame}
+
+%==============================================================================
+\section{The Truncated Distribution Problem}
+%==============================================================================
+
+\begin{frame}{The Truncated Distribution: Core of the Problem}
+\begin{block}{Key Observation}
+Conditioning on $\hat{\theta} = \tilde{\theta}$ means we only observe $Y(\tilde{\theta})$ values where $\tilde{\theta}$ won!
+\end{block}
+
+\vspace{0.5em}
+\textbf{Mathematical formulation:}
+\begin{itemize}
+    \item Define sufficient statistic: $Z_{\tilde{\theta}} = X - \frac{\Sigma_{XY}(\cdot, \tilde{\theta})}{\Sigma_Y(\tilde{\theta})} Y(\tilde{\theta})$
+    \item $Z_{\tilde{\theta}}$ is \textbf{independent} of $Y(\tilde{\theta})$ (crucial property!)
+    \item Selection event $\{\hat{\theta} = \tilde{\theta}\}$ constrains $Y(\tilde{\theta})$ to an interval
+\end{itemize}
+
+\vspace{0.5em}
+\begin{alertblock}{The Truncation Region}
+$$\calY(\tilde{\theta}, z) = \left[\calL(\tilde{\theta}, z), \; \calU(\tilde{\theta}, z)\right]$$
+We only observe $Y(\tilde{\theta})$ values in this interval!
+\end{alertblock}
+\end{frame}
+
+%==============================================================================
+\begin{frame}{Visualizing the Truncation Problem}
+\begin{center}
+\begin{tikzpicture}[scale=0.85]
+    % Axes
+    \draw[->] (-1,0) -- (10,0) node[right] {$Y(\tilde{\theta})$};
+    \draw[->] (0,-0.3) -- (0,4) node[above] {Density};
+
+    % Full normal distribution (dashed)
+    \draw[blue, thick, dashed, domain=0:9, samples=100]
+        plot (\x, {3*exp(-(\x-5)^2/3)});
+    \node[blue] at (5,3.5) {Full distribution};
+
+    % Truncation bounds
+    \draw[red, ultra thick] (3,0) -- (3,2.5);
+    \draw[red, ultra thick] (7.5,0) -- (7.5,2.5);
+    \node[red, below] at (3,0) {$\calL$};
+    \node[red, below] at (7.5,0) {$\calU$};
+
+    % Truncated distribution (solid, filled)
+    \fill[green!30, domain=3:7.5, samples=50]
+        (3,0) -- plot (\x, {3*exp(-(\x-5)^2/3)}) -- (7.5,0) -- cycle;
+    \draw[green!50!black, ultra thick, domain=3:7.5, samples=50]
+        plot (\x, {3*exp(-(\x-5)^2/3)});
+
+    % Labels
+    \node[green!50!black, align=center] at (5,1.5) {Observable\\region};
+
+    % Arrows showing excluded regions
+    \draw[<-, thick, gray] (1.5,1) -- (2.8,1);
+    \node[gray, align=center] at (1,1.5) {\tiny Not observed:\\[-0.2em]\tiny $\tilde{\theta}$ wouldn't win};
+
+    \draw[->, thick, gray] (7.7,1) -- (9,1);
+    \node[gray, align=center] at (9.5,1.5) {\tiny Not observed:\\[-0.2em]\tiny $\tilde{\theta}$ wouldn't win};
+\end{tikzpicture}
+\end{center}
+
+\vspace{0.3em}
+\textbf{Consequence:} Standard confidence intervals that ignore truncation have \textcolor{red}{invalid coverage}!
+\end{frame}
+
+%==============================================================================
+\begin{frame}[fragile]{Computing the Truncation Bounds $\calL$ and $\calU$}
+
+\textbf{Mathematical formulas:}
+\begin{align}
+\calL(\tilde{\theta}, z) &= \max_{\theta: \Sigma_{XY}(\tilde{\theta}) > \Sigma_{XY}(\tilde{\theta}, \theta)} \frac{\Sigma_Y(\tilde{\theta})(z(\theta) - z(\tilde{\theta}))}{\Sigma_{XY}(\tilde{\theta}) - \Sigma_{XY}(\tilde{\theta}, \theta)}\\[0.5em]
+\calU(\tilde{\theta}, z) &= \min_{\theta: \Sigma_{XY}(\tilde{\theta}) < \Sigma_{XY}(\tilde{\theta}, \theta)} \frac{\Sigma_Y(\tilde{\theta})(z(\theta) - z(\tilde{\theta}))}{\Sigma_{XY}(\tilde{\theta}) - \Sigma_{XY}(\tilde{\theta}, \theta)}
+\end{align}
+
+\vspace{0.5em}
+\begin{block}{R Code: Computing $\calL$ (LTILDE)}
+\begin{lstlisting}
+ZTILDE <- X - (SIGMA[(K+THETA_TILDE),1:K])/SIGMAYTILDE * YTILDE;  # Z statistic
+
+IND_L <- (SIGMAXYTILDE_VEC < SIGMAXYTILDE);  # Which theta satisfy condition
+if(sum(IND_L) > 0){
+  LTILDE <- max(SIGMAYTILDE * (ZTILDE[IND_L] - ZTILDE[THETA_TILDE]) /
+                  (SIGMAXYTILDE - SIGMAXYTILDE_VEC[IND_L]));
+};
+\end{lstlisting}
+\end{block}
+\end{frame}
+
+%==============================================================================
+\begin{frame}[fragile]{R Code: Computing Both Bounds}
+\begin{block}{Complete Truncation Bounds Computation}
+\begin{lstlisting}[basicstyle=\ttfamily\scriptsize]
+# Sufficient statistic Z
+ZTILDE <- X - (SIGMA[(K+THETA_TILDE),1:K])/SIGMAYTILDE * YTILDE;
+
+# Lower bound L
+IND_L <- (SIGMAXYTILDE_VEC < SIGMAXYTILDE);
+if(sum(IND_L) == 0){ LTILDE <- -Inf; }
+if(sum(IND_L) > 0){
+  LTILDE <- max(SIGMAYTILDE*(ZTILDE[IND_L]-ZTILDE[THETA_TILDE])/
+                  (SIGMAXYTILDE-SIGMAXYTILDE_VEC[IND_L]));
+}
+
+# Upper bound U
+IND_U <- (SIGMAXYTILDE_VEC > SIGMAXYTILDE);
+if(sum(IND_U) == 0){ UTILDE <- +Inf; }
+if(sum(IND_U) > 0){
+  UTILDE <- min(SIGMAYTILDE*(ZTILDE[IND_U]-ZTILDE[THETA_TILDE])/
+                  (SIGMAXYTILDE-SIGMAXYTILDE_VEC[IND_U]));
+}
+\end{lstlisting}
+\end{block}
+
+\textbf{Key correspondence:}
+\begin{itemize}
+    \item \texttt{LTILDE} $\leftrightarrow$ $\calL(\tilde{\theta}, Z_{\tilde{\theta}})$ in math
+    \item \texttt{UTILDE} $\leftrightarrow$ $\calU(\tilde{\theta}, Z_{\tilde{\theta}})$ in math
+\end{itemize}
+\end{frame}
+
+%==============================================================================
+\section{The Hybrid Approach}
+%==============================================================================
+
+\begin{frame}{The Hybrid Idea: Best of Both Worlds}
+
+\begin{columns}
+\begin{column}{0.5\textwidth}
+\textbf{Trade-off between methods:}
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+& \textbf{Projection} & \textbf{Exact ET}\\
+\midrule
+Simple & \checkmark & \\
+Narrow CI & \checkmark & \\
+Valid conditional & & \checkmark \\
+Can be wide & & \checkmark \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{alertblock}{Hybrid Solution}
+\textbf{Intersect} the two constraints:
+$$\calY^H = \underbrace{[\calL, \calU]}_{\text{Selection}} \cap \underbrace{[\mu - c_\beta\sigma, \mu + c_\beta\sigma]}_{\text{Projection}}$$
+\end{alertblock}
+
+\vspace{0.5em}
+\textbf{Benefits:}
+\begin{itemize}
+    \item Valid coverage guarantees
+    \item Narrower than pure exact method
+    \item Computationally tractable
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+%==============================================================================
+\begin{frame}{The Hybrid Truncation Region: Visual}
+\begin{center}
+\begin{tikzpicture}[scale=0.9]
+    % Axis
+    \draw[->] (-0.5,0) -- (11,0) node[right] {$Y(\tilde{\theta})$};
+
+    % Selection region [L, U]
+    \draw[blue, ultra thick] (2,0.3) -- (2,1.5);
+    \draw[blue, ultra thick] (9,0.3) -- (9,1.5);
+    \draw[blue, thick, <->] (2,1.2) -- (9,1.2);
+    \node[blue, above] at (5.5,1.2) {Selection region $[\calL, \calU]$};
+    \node[blue, below] at (2,0) {$\calL$};
+    \node[blue, below] at (9,0) {$\calU$};
+
+    % Projection CI
+    \draw[red, ultra thick] (3.5,0.3) -- (3.5,2.5);
+    \draw[red, ultra thick] (7.5,0.3) -- (7.5,2.5);
+    \draw[red, thick, <->] (3.5,2.2) -- (7.5,2.2);
+    \node[red, above] at (5.5,2.2) {Projection CI $[\mu - c_\beta\sigma, \mu + c_\beta\sigma]$};
+
+    % Hybrid region (intersection)
+    \fill[green!40, opacity=0.7] (3.5,0) rectangle (7.5,3);
+    \draw[green!50!black, ultra thick] (3.5,0) -- (3.5,3);
+    \draw[green!50!black, ultra thick] (7.5,0) -- (7.5,3);
+    \draw[green!50!black, very thick, <->] (3.5,2.8) -- (7.5,2.8);
+    \node[green!50!black, above, font=\bfseries] at (5.5,2.8) {Hybrid $\calY^H$};
+
+    % True parameter
+    \fill[black] (5.5,0) circle (3pt);
+    \node[below] at (5.5,-0.3) {$\mu$};
+\end{tikzpicture}
+\end{center}
+
+\vspace{0.3em}
+$$\boxed{\calY^H = \left[\max\{\calL, \mu - c_\beta\sigma\}, \; \min\{\calU, \mu + c_\beta\sigma\}\right]}$$
+\end{frame}
+
+%==============================================================================
+\begin{frame}[fragile]{R Code: Hybrid Bounds}
+\begin{columns}
+\begin{column}{0.55\textwidth}
+\begin{block}{R Code}
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+# a^H(mu) = max{L, mu - c_beta*sigma}
+L.BOUND <- pmax(L, MUGRIDS -
+             CV_BETA * sqrt(SIGMAYHAT));
+
+# b^H(mu) = min{U, mu + c_beta*sigma}
+U.BOUND <- pmin(U, MUGRIDS +
+             CV_BETA * sqrt(SIGMAYHAT));
+\end{lstlisting}
+\end{block}
+\end{column}
+\begin{column}{0.42\textwidth}
+\textbf{Key variables:}
+\begin{itemize}\small
+    \item \texttt{L}, \texttt{U} $\to$ $\calL$, $\calU$
+    \item \texttt{CV\_BETA} $\to$ $c_\beta$
+    \item \texttt{SIGMAYHAT} $\to$ $\sigma^2$
+    \item \texttt{L.BOUND} $\to$ $a^H(\mu)$
+    \item \texttt{U.BOUND} $\to$ $b^H(\mu)$
+\end{itemize}
+\end{column}
+\end{columns}
+
+\vspace{0.5em}
+\begin{center}
+\fbox{$\calY^H(\mu) = \left[a^H(\mu), b^H(\mu)\right] = \left[\max\{\calL, \mu - c_\beta\sigma\}, \min\{\calU, \mu + c_\beta\sigma\}\right]$}
+\end{center}
+\end{frame}
+
+%==============================================================================
+\section{The Hybrid Median Estimate Algorithm}
+%==============================================================================
+
+\begin{frame}[fragile]{Solving for the Hybrid Quantile}
+\textbf{Goal:} Find $\hat{\mu}^H_\alpha$ such that:
+$$\Pr\left\{Y(\tilde{\theta}) \leq \hat{\mu}^H_\alpha \mid Y(\tilde{\theta}) \in \calY^H(\hat{\mu}^H_\alpha)\right\} = \alpha$$
+
+\vspace{0.5em}
+\textbf{The truncated normal CDF:}
+$$F_{TN}(y; \mu, \sigma, a, b) = \frac{\Phi\left(\frac{y-\mu}{\sigma}\right) - \Phi\left(\frac{a-\mu}{\sigma}\right)}{\Phi\left(\frac{b-\mu}{\sigma}\right) - \Phi\left(\frac{a-\mu}{\sigma}\right)}$$
+
+\vspace{0.5em}
+\begin{block}{R Function: PTRN2 (Truncated Normal CDF)}
+\begin{lstlisting}
+PTRN2 <- function(MU, Q, A, B, SIGMA, N, SEED=100){
+  set.seed(SEED);
+  TAIL.PROB <- mean((norminvp(p=runif(N),
+                              l=rep((A-MU)/SIGMA,N),
+                              u=rep((B-MU)/SIGMA,N)) <= ((Q-MU)/SIGMA)));
+  return(TAIL.PROB)
+}
+\end{lstlisting}
+\end{block}
+\end{frame}
+
+%==============================================================================
+\begin{frame}{Bisection Search Algorithm}
+\textbf{Strategy:} Use bisection to find $\mu$ where $F_{TN}(Y; \mu, a^H(\mu), b^H(\mu)) = \alpha$
+
+\begin{columns}
+\begin{column}{0.5\textwidth}
+\begin{tikzpicture}[scale=0.7]
+    \begin{axis}[
+        width=7cm,
+        height=5cm,
+        xlabel={$\mu$},
+        ylabel={$F_{TN} - (1-\alpha)$},
+        axis lines=middle,
+        xmin=-2, xmax=4,
+        ymin=-0.6, ymax=0.6,
+    ]
+    \addplot[blue, thick, domain=-1.5:3.5, samples=50] {0.3*tanh(x-1)};
+    \draw[red, dashed] (-2,0) -- (4,0);
+    \fill[red] (1,0) circle (3pt);
+    \node[red, above right] at (1,0.1) {$\hat{\mu}^H_\alpha$};
+
+    % Bisection illustration
+    \draw[<->, gray] (-1,-0.4) -- (3,-0.4);
+    \node[gray, below] at (1,-0.4) {search interval};
+    \end{axis}
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.5\textwidth}
+\textbf{Algorithm steps:}
+\begin{enumerate}
+    \item Start with wide interval $[\mu_L, \mu_U]$
+    \item Compute midpoint $\mu_M = (\mu_L + \mu_U)/2$
+    \item Evaluate $F_{TN}(Y; \mu_M) - (1-\alpha)$
+    \item If same sign as left, set $\mu_L = \mu_M$
+    \item If same sign as right, set $\mu_U = \mu_M$
+    \item Repeat until convergence
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
+%==============================================================================
+\begin{frame}[fragile]{R Code: Hybrid Median Estimate (Part 1)}
+\begin{block}{Initialization and Grid Expansion}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+## HYBD_MED_ESTIMATE
+YHAT <- YTILDE;              # Y(theta_hat) - observed estimate
+SIGMAYHAT <- SIGMAYTILDE;    # Variance of winner
+L <- LTILDE;                 # Lower truncation bound
+U <- UTILDE;                 # Upper truncation bound
+SIZE <- 0.5;                 # For median (alpha = 0.5)
+CV_BETA <- CV_UNIF_BETA;     # Critical value c_beta
+
+# Phase 1: Find initial interval containing the root
+CHECK.UNIROOT <- FALSE;
+k <- K;
+while(CHECK.UNIROOT == FALSE){
+  SCALE <- k;
+  MUGRIDSL <- YHAT - SCALE*sqrt(SIGMAYHAT);  # Lower search bound
+  MUGRIDSU <- YHAT + SCALE*sqrt(SIGMAYHAT);  # Upper search bound
+  MUGRIDS <- c(MUGRIDSL, MUGRIDSU);
+
+  # Compute hybrid bounds: a^H(mu) and b^H(mu)
+  L.BOUND <- pmax(L, MUGRIDS - CV_BETA*sqrt(SIGMAYHAT));
+  U.BOUND <- pmin(U, MUGRIDS + CV_BETA*sqrt(SIGMAYHAT));
+
+  # Check if root exists in interval (signs differ)
+  # ... continues
+}
+\end{lstlisting}
+\end{block}
+\end{frame}
+
+%==============================================================================
+\begin{frame}[fragile]{R Code: Hybrid Median Estimate (Part 2)}
+\begin{block}{Bisection Search}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+# Phase 2: Bisection search for the root
+HALT.CONDITION <- FALSE;
+while(HALT.CONDITION == FALSE){
+  MUGRIDSM <- (MUGRIDSL + MUGRIDSU)/2;  # Midpoint
+  MUGRIDS <- c(MUGRIDSL, MUGRIDSM, MUGRIDSU);
+
+  # Recompute hybrid bounds for all three points
+  L.BOUND <- pmax(L, MUGRIDS - CV_BETA*sqrt(SIGMAYHAT));
+  U.BOUND <- pmin(U, MUGRIDS + CV_BETA*sqrt(SIGMAYHAT));
+
+  # Evaluate F_TN(YHAT; mu, a^H(mu), b^H(mu)) - (1 - SIZE) at midpoint
+  if(L.BOUND[2] < U.BOUND[2]){
+    INTERMEDIATE[2] <- PTRN2(MU=MUGRIDSM, Q=YHAT,
+                             A=L.BOUND[2], B=U.BOUND[2],
+                             SIGMA=sqrt(SIGMAYHAT), N=NMC) - (1-SIZE);
+  }
+
+  # Update interval based on sign
+  if(sign(INTERMEDIATE[1]) == sign(INTERMEDIATE[2])){ MUGRIDSL <- MUGRIDSM; }
+  if(sign(INTERMEDIATE[3]) == sign(INTERMEDIATE[2])){ MUGRIDSU <- MUGRIDSM; }
+
+  PYHAT <- MUGRIDSM;  # Current best estimate
+}
+MED_HYBD_ESTIMATE <- PYHAT;  # Final hybrid median estimate
+\end{lstlisting}
+\end{block}
+\end{frame}
+
+%==============================================================================
+\begin{frame}{Math-Code Correspondence: Complete Picture}
+\begin{center}
+\begin{tabular}{p{4cm}p{3.5cm}p{5cm}}
+\toprule
+\textbf{Mathematical} & \textbf{R Variable} & \textbf{Description}\\
+\midrule
+$Y(\hat{\theta})$ & \texttt{YHAT, YTILDE} & Observed estimate of winner\\
+$\Sigma_Y(\hat{\theta})$ & \texttt{SIGMAYHAT} & Variance of winner's estimate\\
+$\calL$ & \texttt{L, LTILDE} & Lower selection truncation\\
+$\calU$ & \texttt{U, UTILDE} & Upper selection truncation\\
+$c_\beta$ & \texttt{CV\_BETA} & Critical value for projection\\
+$\alpha$ & \texttt{1 - SIZE} & Quantile level (SIZE=0.5 for median)\\
+$a^H(\mu) = \max\{\calL, \mu-c_\beta\sigma\}$ & \texttt{L.BOUND} & Hybrid lower bound\\
+$b^H(\mu) = \min\{\calU, \mu+c_\beta\sigma\}$ & \texttt{U.BOUND} & Hybrid upper bound\\
+$F_{TN}(y;\mu,a,b)$ & \texttt{PTRN2()} & Truncated normal CDF\\
+$\hat{\mu}^H_{0.5}$ & \texttt{MED\_HYBD\_ESTIMATE} & Hybrid median estimate\\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{frame}
+
+%==============================================================================
+\section{Coverage Properties}
+%==============================================================================
+
+\begin{frame}{Coverage Guarantees of Hybrid CI}
+\begin{block}{Theorem: Coverage Properties}
+\textbf{1. Conditional coverage} (given projection CI contains truth):
+$$\Pr\left\{\mu_Y(\hat{\theta}) \in CI^H_{ET} \mid \mu_Y(\hat{\theta}) \in CI^\beta_P\right\} = \frac{1-\alpha}{1-\beta}$$
+
+\textbf{2. Unconditional coverage bounds:}
+$$1-\alpha \leq \Pr\left\{\mu_Y(\hat{\theta}) \in CI^H_{ET}\right\} \leq \frac{1-\alpha}{1-\beta}$$
+
+\textbf{3. Approximate validity:}
+$$\left|\Pr\left\{\hat{\mu}^H_\alpha \geq \mu_Y(\hat{\theta})\right\} - \alpha\right| \leq \beta \cdot \max\{\alpha, 1-\alpha\}$$
+\end{block}
+
+\vspace{0.5em}
+\textbf{Example:} With $\alpha = 0.05$, $\beta = 0.005$:
+\begin{itemize}
+    \item Unconditional coverage: between 95\% and 95.5\%
+    \item Deviation from nominal: $\leq 0.005 \times 0.975 \approx 0.49\%$
+\end{itemize}
+\end{frame}
+
+%==============================================================================
+\begin{frame}[fragile]{Choosing $\beta$: The Tuning Parameter}
+\begin{center}
+\begin{tabular}{cll}
+\toprule
+$\beta$ & \textbf{Effect} & \textbf{Trade-off}\\
+\midrule
+$\beta \to 0$ & $CI^H_{ET} \to CI_{ET}$ & Exact conditional, wider\\
+$\beta \to \alpha$ & $CI^H_{ET} \to CI_P$ & Projection-like, invalid\\
+$\beta \approx 0.005$ & Balanced & Good coverage, reasonable width\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\vspace{1em}
+\begin{block}{R Code: Setting $\beta$ and Computing $c_\beta$}
+\begin{lstlisting}
+BETA <- 0.005;  # Recommended value
+
+# Compute critical value via simulation
+GAUSSIAN_MAX <- colMaxs(t(abs(FEED.IN %*% M.FACTORS))/sqrt(diag(SIGMAY)));
+CV_UNIF_BETA <- quantile(GAUSSIAN_MAX, probs = 1 - BETA);
+\end{lstlisting}
+\end{block}
+\end{frame}
+
+%==============================================================================
+\section{Summary}
+%==============================================================================
+
+\begin{frame}{Summary: The Hybrid CI Pipeline}
+\begin{enumerate}
+    \item \textbf{Identify winner:} $\hat{\theta} = \arg\max_\theta X(\theta)$
+
+    \item \textbf{Compute sufficient statistic:}
+    $$Z_{\hat{\theta}} = X - \frac{\Sigma_{XY}(\cdot, \hat{\theta})}{\Sigma_Y(\hat{\theta})} Y(\hat{\theta})$$
+
+    \item \textbf{Compute selection bounds:} $\calL$ and $\calU$ from $Z_{\hat{\theta}}$
+
+    \item \textbf{Compute hybrid bounds:}
+    $$a^H(\mu) = \max\{\calL, \mu - c_\beta\sigma\}, \quad b^H(\mu) = \min\{\calU, \mu + c_\beta\sigma\}$$
+
+    \item \textbf{Solve for quantiles:} Find $\hat{\mu}^H_{\alpha/2}$ and $\hat{\mu}^H_{1-\alpha/2}$ via bisection
+
+    \item \textbf{Return:} $CI^H_{ET} = [\hat{\mu}^H_{\alpha/2}, \hat{\mu}^H_{1-\alpha/2}]$
+\end{enumerate}
+\end{frame}
+
+%==============================================================================
+\begin{frame}{Key Takeaways}
+\begin{alertblock}{Main Message}
+\textbf{Never use naive confidence intervals for data-selected winners!}
+\end{alertblock}
+
+\vspace{0.5em}
+\textbf{What we learned:}
+\begin{itemize}
+    \item Selection creates \textcolor{red}{truncated distributions} $\Rightarrow$ standard CIs fail
+    \item \textbf{Projection CI:} Simple but ignores selection (invalid conditional coverage)
+    \item \textbf{Exact t-stat CI:} Valid but can be very wide
+    \item \textbf{Hybrid CI:} Combines both via intersection of constraints
+\end{itemize}
+
+\vspace{0.5em}
+\textbf{The hybrid formula:}
+$$\calY^H = \underbrace{[\calL, \calU]}_{\text{Selection}} \cap \underbrace{[\mu - c_\beta\sigma, \mu + c_\beta\sigma]}_{\text{Projection}}$$
+
+\vspace{0.5em}
+\textbf{R implementation:} \texttt{L.BOUND <- pmax(L, mu - CV\_BETA*sigma)}
+\end{frame}
+
+%==============================================================================
+\begin{frame}{References}
+\begin{itemize}
+    \item Andrews, I., Kitagawa, T., \& McCloskey, A. (2024). \textit{Inference on Winners}. The Quarterly Journal of Economics, 139(1), 305--358.
+
+    \item McCloskey, A. (2023). \textit{Hybrid Confidence Intervals for Informative Uniform Asymptotic Inference after Model Selection}. Biometrika.
+
+    \item R Code: \texttt{INFER.R} by J. Rowley (UCL)
+\end{itemize}
+
+\vspace{2em}
+\begin{center}
+\Large\textbf{Thank You!}
+
+\vspace{1em}
+\normalsize Questions?
+\end{center}
+\end{frame}
+
+\end{document}

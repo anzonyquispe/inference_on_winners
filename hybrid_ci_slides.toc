@@ -1,0 +1,6 @@
+\beamer@sectionintoc {1}{The Winner's Curse Problem}{3}{0}{1}
+\beamer@sectionintoc {2}{The Truncated Distribution Problem}{5}{0}{2}
+\beamer@sectionintoc {3}{The Hybrid Approach}{9}{0}{3}
+\beamer@sectionintoc {4}{The Hybrid Median Estimate Algorithm}{12}{0}{4}
+\beamer@sectionintoc {5}{Coverage Properties}{17}{0}{5}
+\beamer@sectionintoc {6}{Summary}{19}{0}{6}

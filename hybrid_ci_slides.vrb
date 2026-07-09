@@ -1,0 +1,23 @@
+\frametitle{Choosing $\beta $: The Tuning Parameter}
+\begin{center}
+\begin{tabular}{cll}
+\toprule
+$\beta$ & \textbf{Effect} & \textbf{Trade-off}\\
+\midrule
+$\beta \to 0$ & $CI^H_{ET} \to CI_{ET}$ & Exact conditional, wider\\
+$\beta \to \alpha$ & $CI^H_{ET} \to CI_P$ & Projection-like, invalid\\
+$\beta \approx 0.005$ & Balanced & Good coverage, reasonable width\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\vspace{1em}
+\begin{block}{R Code: Setting $\beta$ and Computing $c_\beta$}
+\begin{lstlisting}
+BETA <- 0.005;  # Recommended value
+
+# Compute critical value via simulation
+GAUSSIAN_MAX <- colMaxs(t(abs(FEED.IN %*% M.FACTORS))/sqrt(diag(SIGMAY)));
+CV_UNIF_BETA <- quantile(GAUSSIAN_MAX, probs = 1 - BETA);
+\end{lstlisting}
+\end{block}
